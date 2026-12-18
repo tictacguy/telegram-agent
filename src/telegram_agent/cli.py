@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import secrets
 import sys
@@ -86,14 +87,16 @@ def fetch(bot: Bot, state: dict[str, Any], timeout: int) -> list[dict[str, Any]]
             raise SystemExit("Telegram says another client is reading this bot's updates "
                              "(a webhook or another program). Stop it and try again.") from None
         raise
+    if not updates:
+        return []
     events = []
-    for update in updates:
-        state["offset"] = update["update_id"] + 1
-        event = read_event(bot, update, state)
-        if event:
-            events.append(event)
-    if updates:
-        store.save(state)
+    with store.edit() as fresh:  # polls sent meanwhile by another process are in here
+        for update in updates:
+            fresh["offset"] = update["update_id"] + 1
+            event = read_event(bot, update, fresh)
+            if event:
+                events.append(event)
+    state.update(fresh)
     return events
 
 
@@ -163,10 +166,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 
 def cmd_on(args: argparse.Namespace) -> int:
-    state = store.load()
-    require_paired(state)
-    state["enabled"] = True
-    store.save(state)
+    with store.edit() as state:
+        require_paired(state)
+        state["enabled"] = True
     bot_for(state).call("sendMessage", {"chat_id": state["chat_id"],
                                         "text": "Telegram mode is on: updates and questions come here."})
     print("on")
@@ -181,8 +183,8 @@ def cmd_off(args: argparse.Namespace) -> int:
                                                 "text": "Telegram mode is off."})
         except (TelegramError, SystemExit):
             pass
-    state["enabled"] = False
-    store.save(state)
+    with store.edit() as fresh:
+        fresh["enabled"] = False
     print("off")
     return 0
 
@@ -255,48 +257,51 @@ def cmd_poll(args: argparse.Namespace) -> int:
         raise SystemExit("a poll needs between 2 and 10 options")
     if len(args.question) > 300 or any(len(o) > 100 for o in args.options):
         raise SystemExit("question up to 300 characters, options up to 100")
-    bot = bot_for(state)
-    msg = bot.call("sendPoll", {
-        "chat_id": state["chat_id"], "question": args.question,
-        "options": [{"text": o} for o in args.options],
-        "is_anonymous": False, "allows_multiple_answers": args.multiple})
-    polls = state.setdefault("polls", {})
-    polls[msg["poll"]["id"]] = {"question": args.question, "options": args.options}
-    for old in list(polls)[:-KEEP_POLLS]:
-        del polls[old]
-    store.save(state)
-    if not args.no_hint:
-        bot.call("sendMessage", {"chat_id": state["chat_id"], "disable_notification": True,
-                                 "text": "Vote above, or reply with a message."})
-    if args.wait is None:
-        return 0
-    return _wait(state, args.wait, args.json)
+    # Take the receiving lock before sending, so a poll is never sent to a wait that cannot start.
+    with store.receiving_lock() if args.wait is not None else contextlib.nullcontext():
+        bot = bot_for(state)
+        msg = bot.call("sendPoll", {
+            "chat_id": state["chat_id"], "question": args.question,
+            "options": [{"text": o} for o in args.options],
+            "is_anonymous": False, "allows_multiple_answers": args.multiple})
+        with store.edit() as fresh:
+            polls = fresh.setdefault("polls", {})
+            polls[msg["poll"]["id"]] = {"question": args.question, "options": args.options}
+            for old in list(polls)[:-KEEP_POLLS]:
+                del polls[old]
+        if not args.no_hint:
+            bot.call("sendMessage", {"chat_id": state["chat_id"], "disable_notification": True,
+                                     "text": "Vote above, or reply with a message."})
+        if args.wait is None:
+            return 0
+        return _receive(fresh, args.wait, args.json)
 
 
-def _wait(state: dict[str, Any], timeout: int, as_json: bool) -> int:
+def _receive(state: dict[str, Any], timeout: int, as_json: bool) -> int:
+    """Long-poll until something arrives. The caller holds the receiving lock."""
     bot = bot_for(state, timeout=70)
     deadline = None if timeout <= 0 else time.monotonic() + timeout
-    with store.receiving_lock():
-        while True:
-            left = 50 if deadline is None else int(deadline - time.monotonic())
-            if left <= 0:
-                print("timeout", file=sys.stderr)
-                return 2
-            try:
-                events = fetch(bot, state, min(50, left))
-            except TelegramError as err:
-                print(f"telegram error: {err}, retrying", file=sys.stderr)
-                time.sleep(5)
-                continue
-            if events:
-                print_events(events, as_json)
-                return 0
+    while True:
+        left = 50 if deadline is None else int(deadline - time.monotonic())
+        if left <= 0:
+            print("timeout", file=sys.stderr)
+            return 2
+        try:
+            events = fetch(bot, state, min(50, left))
+        except TelegramError as err:
+            print(f"telegram error: {err}, retrying", file=sys.stderr)
+            time.sleep(5)
+            continue
+        if events:
+            print_events(events, as_json)
+            return 0
 
 
 def cmd_wait(args: argparse.Namespace) -> int:
     state = store.load()
     require_paired(state)
-    return _wait(state, args.timeout, args.json)
+    with store.receiving_lock():
+        return _receive(store.load(), args.timeout, args.json)
 
 
 def cmd_inbox(args: argparse.Namespace) -> int:

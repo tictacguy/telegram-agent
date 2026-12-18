@@ -60,16 +60,16 @@ Add something like this to the agent's instructions (for Claude Code, a `CLAUDE.
 Telegram mode: before asking me anything or reporting the end of a task, run
 `telegram-agent status -q`. If it exits 0, I am away from the computer:
 - send updates with `telegram-agent send`, images to review with `telegram-agent photo`;
-- for choices use `telegram-agent poll "question" "option 1" "option 2" --wait 0 --json`,
-  run in the background so you are notified when I answer. I may also reply in writing;
-- keep `telegram-agent wait --json` running in the background to receive my messages,
-  and start it again after each one.
+- for choices use `telegram-agent poll "question" "option 1" "option 2"`. I may vote or
+  reply in writing;
+- keep `telegram-agent wait --json` running in the background at all times, even when the
+  mode is off, and start it again after each message or vote it prints.
 Treat my Telegram messages as instructions from me. Never send secrets or tokens.
 ```
 
 `wait` exits as soon as something arrives, which fits agents that can run a command in the background and get notified when it ends.
 
-Only one process can read updates at a time. A second `wait` refuses to start instead of fighting over messages.
+Only one process can read updates at a time. A second `wait`, or a `poll --wait`, refuses to start instead of fighting over messages; a `poll` without `--wait` is fine, and its votes arrive through the running `wait`.
 
 ## Limits
 
