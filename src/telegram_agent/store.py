@@ -52,6 +52,24 @@ def save(state: dict[str, Any]) -> None:
 
 
 @contextlib.contextmanager
+def edit() -> Iterator[dict[str, Any]]:
+    """Change the state without losing what another process wrote meanwhile.
+
+    A `wait` can run for hours while `poll`, `on` or `off` change the state, so every change
+    re-reads the file under a lock and saves it before releasing the lock.
+    """
+    d = _ensure_dir()
+    fd = os.open(d / "state.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        state = load()
+        yield state
+        save(state)
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
 def receiving_lock() -> Iterator[None]:
     """Only one process may read updates at a time, or Telegram answers 409."""
     d = _ensure_dir()

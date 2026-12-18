@@ -114,6 +114,31 @@ class Events(Base):
         self.assertIsNone(cli.read_event(FakeBot(), upd, self.state))
 
 
+class SharedState(Base):
+    """A long `wait` must not undo what `poll` or `on` saved while it was waiting."""
+
+    def test_wait_keeps_a_poll_and_mode_saved_meanwhile(self):
+        store.save({"chat_id": 10, "user_id": 20, "enabled": False, "polls": {}})
+        stale = store.load()  # what a wait started earlier holds in memory
+        with store.edit() as s:  # meanwhile: telegram-agent on, then a poll
+            s["enabled"] = True
+            s["polls"]["p9"] = {"question": "Scale?", "options": ["Yes", "No"]}
+
+        class Bot(FakeBot):
+            def call(self, method, params=None, files=None, timeout=None):
+                if method == "getUpdates":
+                    return [{"update_id": 7, "poll_answer": {
+                        "poll_id": "p9", "user": {"id": 20}, "option_ids": [0]}}]
+                return super().call(method, params, files, timeout)
+
+        events = cli.fetch(Bot(), stale, 0)
+        self.assertEqual(events, [{"type": "poll_answer", "question": "Scale?", "chosen": ["Yes"]}])
+        saved = store.load()
+        self.assertTrue(saved["enabled"])
+        self.assertIn("p9", saved["polls"])
+        self.assertEqual(saved["offset"], 8)
+
+
 class Multipart(unittest.TestCase):
     def test_fields_and_file_are_encoded(self):
         with tempfile.NamedTemporaryFile(suffix=".png") as fh:
