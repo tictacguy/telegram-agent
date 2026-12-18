@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "telegram-agent"
+version = "0.1.0"
+description = "A small command line tool that lets a coding agent message you, send images and ask questions through your own Telegram bot."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "Tommaso G. Bredariol" }]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/tictacguy/telegram-agent"
+
+[project.scripts]
+telegram-agent = "telegram_agent.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
